@@ -683,7 +683,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (isCopy) {
     const granted = await chrome.permissions.request({ permissions: ['clipboardWrite'] });
     if (!granted) {
-      showNotification('SocialSnag: clipboard permission is needed to copy media URLs.');
+      showNotification('To copy the link, choose Allow when Chrome asks.');
       return;
     }
   }
@@ -702,7 +702,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   try {
     // Scoped to this click, so a concurrent click in another tab cannot
     // overwrite the reason before this one reaches its notification (#30).
-    let igError = null;
+    let apiError = null;
     const pageUrl = info.pageUrl || tab.url;
     let response;
     let triedIgPostApi = false;
@@ -716,7 +716,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         if (post.items) {
           response = { urls: post.items, platform };
         } else if (post.error) {
-          igError = post.error;
+          apiError = post.error;
         }
       }
     }
@@ -733,7 +733,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         const ref = type === 'all' ? { ...storyRef, storyId: null } : storyRef;
         const stories = await resolveInstagramStories(ref, resolveOptions);
         if (stories.items) response = { urls: stories.items, platform };
-        else if (stories.error) igError = stories.error;
+        else if (stories.error) apiError = stories.error;
       } else if (highlightRef) {
         // "single" grabs the viewed item; "all" grabs the whole highlight.
         const ref = type === 'all' ? { ...highlightRef, itemId: null } : highlightRef;
@@ -742,7 +742,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
           showNotification('Cannot identify the viewed item. Downloading the whole highlight.');
         }
         if (highlights.items) response = { urls: highlights.items, platform };
-        else if (highlights.error) igError = highlights.error;
+        else if (highlights.error) apiError = highlights.error;
       }
     }
 
@@ -754,7 +754,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       const apiResult = triedIgPostApi
         ? null
         : await resolveViaApi(platform, pageUrl, resolveOptions);
-      if (apiResult?.error) igError = apiResult.error;
+      if (apiResult?.error) apiError = apiResult.error;
       if (apiResult?.item) {
         // API found a video — use it directly
         response = { urls: [apiResult.item], platform };
@@ -799,7 +799,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
             });
           } catch (injectErr) {
             await traceResolver({ platform, path: 'dom-injected', outcome: 'threw' });
-            showNotification('SocialSnag: could not connect to page. Try refreshing.');
+            showNotification(classifyFailure({
+              platform,
+              outcome: { kind: 'reason', reason: 'unreadable' },
+            }).message);
             return;
           }
         }
@@ -818,17 +821,15 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       if (post.items) {
         response = { urls: post.items, platform };
       } else if (post.error) {
-        igError = post.error;
+        apiError = post.error;
       }
     }
 
     if (!response || !response.urls || response.urls.length === 0) {
-      let msg = classifyFailure({ platform, outcome: { kind: 'reason', reason: 'no-media' } }).message;
-      if (platform === 'instagram' && igError) msg = igError;
-      else if (response?.reason === 'no-target') {
-        msg = 'SocialSnag could not see what you right-clicked. Right-click the post again.';
-      }
-      showNotification(msg);
+      showNotification(apiError || classifyFailure({
+        platform,
+        outcome: { kind: 'reason', reason: response?.reason || 'no-media' },
+      }).message);
       return;
     }
 
@@ -836,18 +837,23 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     if (isCopy) {
       // Resolve a lookup placeholder (e.g. a Twitter/X timeline video identified
       // only by id) to a real URL first, the same way the download path does.
-      const firstUrl = await resolveItemUrl(response.urls[0], resolveOptions);
+      const { item, error } = await resolveItem(response.urls[0], resolveOptions);
+      if (error) {
+        showNotification(error);
+        return;
+      }
+      const firstUrl = item?.url;
       const validation = validateDownloadUrl(firstUrl);
       if (!validation.valid) {
         console.warn(`SocialSnag: refused to copy ${validation.reason}`);
-        showNotification('SocialSnag: could not copy this media URL.');
+        showNotification('SocialSnag could not copy this link. Refresh the page and try again.');
         return;
       }
       const result = await copyViaOffscreen(firstUrl);
       if (result && result.ok) {
         if (platformSettings.showNotifications) showNotification('Copied media URL to clipboard.');
       } else {
-        showNotification('SocialSnag: could not copy to clipboard.');
+        showNotification('SocialSnag could not copy the link. Try again.');
       }
       return;
     }
@@ -887,7 +893,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         // batch. Keep the warning URL-free and account for this slot below.
         console.warn('SocialSnag: a download item failed before it could start.');
       }
-      if (saved) {
+      if (saved?.filename) {
         try {
           if (!notifiedStarted && platformSettings.showNotifications) {
             showNotification(`Download started from ${response.platform}.`);
@@ -905,7 +911,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
           console.warn('SocialSnag: could not track a started download.');
         }
       } else {
-        await markDownloadStartFailed(batchId);
+        await markDownloadStartFailed(batchId, saved?.error);
       }
     }
     await finishDownloadBatchRegistration(batchId);
@@ -926,7 +932,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     // from the "resolved but found nothing" path above, which reports its own
     // specific message. Don't mislabel a thrown error as "no media found".
     console.error('SocialSnag error:', error);
-    showNotification('SocialSnag: something went wrong. Try refreshing the page.');
+    showNotification('Something went wrong. Refresh the page and try again.');
   }
 });
 
@@ -952,8 +958,8 @@ export async function resolveViaApi(platform, pageUrl, options = {}) {
     if (match) {
       foundId = true;
       const tweetId = match[1];
-      const videoUrl = await resolveTwitterVideo(tweetId, options);
-      if (videoUrl) {
+      const video = await resolveTwitterVideo(tweetId, options);
+      if (video.url) {
         let username = null;
         try {
           username = new URL(pageUrl).pathname
@@ -962,7 +968,7 @@ export async function resolveViaApi(platform, pageUrl, options = {}) {
         await traceResolver({ platform, path: 'api-dispatch', outcome: 'ok', itemCount: 1 });
         return { item: withItemMeta(
           {
-            url: videoUrl,
+            url: video.url,
             type: 'video',
             filename: `tweet_${tweetId}`,
             needsVideoLookup: false,
@@ -970,6 +976,7 @@ export async function resolveViaApi(platform, pageUrl, options = {}) {
           { postId: tweetId, username },
         ) };
       }
+      error = video.error;
     }
   }
 
@@ -1047,13 +1054,29 @@ export function selectTwitterVideoVariant(variants, preference = 'largest') {
   ))[0].variant;
 }
 
+// fetch rejects with a TypeError when no answer arrived. Any other fault, such as an
+// answer that is not JSON, says nothing about the network.
+function networkError(platform, error) {
+  return error instanceof TypeError
+    ? classifyFailure({ platform, outcome: { kind: 'reason', reason: 'network' } }).message
+    : null;
+}
+
+// This lookup sends no account, so a refusal never means that the user is logged out.
+function twitterVideoError(status) {
+  const outcome = status === 429 || status >= 500
+    ? { kind: 'http', status }
+    : { kind: 'reason', reason: 'not-shared' };
+  return classifyFailure({ platform: 'twitter', outcome }).message;
+}
+
 async function resolveTwitterVideo(
   tweetId,
   { fetchImpl = globalThis.fetch, signal, preference = 'largest' } = {},
 ) {
   const cacheId = qualityCacheId(tweetId, preference);
   const cached = getResolved('twitter_video', cacheId);
-  if (cached) return cached;
+  if (cached) return { url: cached };
   try {
     const resp = await fetchWithRetry(
       fetchImpl,
@@ -1063,7 +1086,7 @@ async function resolveTwitterVideo(
     if (!resp.ok) {
       console.warn('SocialSnag: syndication API returned', resp.status);
       await traceResolver({ platform: 'twitter', path: 'syndication', outcome: 'http-error', status: resp.status });
-      return null;
+      return { error: twitterVideoError(resp.status) };
     }
     const data = await resp.json();
 
@@ -1078,7 +1101,11 @@ async function resolveTwitterVideo(
         status: resp.status,
         detail: 'no video media',
       });
-      return null;
+      // X answers 200 with a tombstone for a post it will not show. Any other answer
+      // without a video is an ordinary miss, such as a post with only photos.
+      return {
+        error: data.__typename === 'TweetTombstone' ? twitterVideoError(404) : null,
+      };
     }
 
     const selected = selectTwitterVideoVariant(videoMedia.video_info.variants, preference);
@@ -1093,7 +1120,7 @@ async function resolveTwitterVideo(
         )).length,
       });
       setResolved('twitter_video', cacheId, selected.url);
-      return selected.url;
+      return { url: selected.url };
     }
     console.warn('SocialSnag: no MP4 variants in syndication response');
     await traceResolver({
@@ -1104,12 +1131,12 @@ async function resolveTwitterVideo(
       itemCount: 0,
       detail: 'no mp4 variants',
     });
-    return null;
+    return { error: null };
   } catch (e) {
-    if (signal?.aborted) return null;
+    if (signal?.aborted) return { error: null };
     console.error('SocialSnag: Twitter video API failed:', e);
     await traceResolver({ platform: 'twitter', path: 'syndication', outcome: 'threw' });
-    return null;
+    return { error: networkError('twitter', e) };
   }
 }
 
@@ -1185,7 +1212,7 @@ export async function resolveInstagramPost(
   } catch (e) {
     console.error('SocialSnag: Instagram post API failed:', e);
     await traceResolver({ platform: 'instagram', path: 'post-api', outcome: 'threw' });
-    return { error: null };
+    return { error: networkError('instagram', e) };
   }
 }
 
@@ -1219,7 +1246,7 @@ async function fetchInstagramUserId(
   } catch (e) {
     console.error('SocialSnag: IG user lookup failed:', e);
     await traceResolver({ platform: 'instagram', path: 'user-lookup', outcome: 'threw' });
-    return { error: null };
+    return { error: networkError('instagram', e) };
   }
 }
 
@@ -1267,7 +1294,7 @@ async function resolveReelsMedia(
   } catch (e) {
     console.error('SocialSnag: IG reels_media API failed:', e);
     await traceResolver({ platform: 'instagram', path: 'story-api', outcome: 'threw' });
-    return { error: null };
+    return { error: networkError('instagram', e) };
   }
 }
 
@@ -1523,14 +1550,14 @@ function applyDownloadBatchOutcome(batches, batchId, outcome, failure = null) {
   return { ...batch };
 }
 
-export async function markDownloadStartFailed(batchId) {
+export async function markDownloadStartFailed(batchId, message = null) {
   if (!batchId) return;
   try {
     const settledBatch = await updatePendingDownloads((_pending, batches) => {
       const batch = batches[batchId];
       if (!batch) return null;
       batch.total += 1;
-      return applyDownloadBatchOutcome(batches, batchId, 'failed');
+      return applyDownloadBatchOutcome(batches, batchId, 'failed', { message });
     });
     notifyDownloadBatch(settledBatch);
   } catch (error) {
@@ -1850,32 +1877,21 @@ void reconcilePendingDownloads().catch((error) => {
 // script could only identify by id — to a concrete download item. The Instagram
 // lookup can add a verified author, so the whole item has to cross this boundary;
 // reducing it to its URL here would discard metadata before filename templates run.
-async function resolveItem(item, options = {}) {
-  if (!item.needsVideoLookup) return item;
+//
+// Returns `{ item }`, or `{ error }` with a user-facing string, or null when the miss
+// has no known reason.
+export async function resolveItem(item, options = {}) {
+  if (!item.needsVideoLookup) return { item };
 
   let resolved;
-  if (item.tweetId) {
-    resolved = { url: await resolveTwitterVideo(item.tweetId, options) };
-  }
-  // The reason is dropped here, not reported. This runs after the handler's
-  // notification branch, so a lookup that fails at this point (logged out,
-  // rate-limited) reaches the user as the generic copy-failure message rather
-  // than the Instagram-specific one a download would have shown.
-  if (!resolved && item.shortcode) {
-    resolved = await resolveInstagramVideo(item.shortcode, options);
-  }
-  if (!resolved?.url) return null;
+  if (item.tweetId) resolved = await resolveTwitterVideo(item.tweetId, options);
+  else if (item.shortcode) resolved = await resolveInstagramVideo(item.shortcode, options);
+  if (!resolved?.url) return { error: resolved?.error ?? null };
 
-  return withItemMeta(
+  return { item: withItemMeta(
     { ...item, url: resolved.url, needsVideoLookup: false },
     { ...(item.meta || {}), ...(resolved.meta || {}) },
-  );
-}
-
-// Copy needs only the URL, while both download paths use resolveItem so verified
-// lookup metadata survives into filename rendering.
-export async function resolveItemUrl(item, options = {}) {
-  return (await resolveItem(item, options))?.url ?? null;
+  ) };
 }
 
 // How long to wait for Chrome to report the name it chose. Assignment is normally
@@ -1951,19 +1967,20 @@ async function savedBasename(downloadId, requestedPath) {
 // file in a ten-photo post identically and leave conflictAction:'uniquify' to tell
 // them apart -- which is how a duplicate gets to look like a numbered set.
 //
-// Returns {downloadId, filename} on success and null on every failure, where
+// Returns {downloadId, filename} on success. A failure gives null, or {error} with a
+// user-facing string when a lookup named its reason. On success,
 // `filename` is the basename on disk. The caller needs it for history and has no way
 // to work it out: the template, the folder setting, and the sanitizer all live in
 // here, so a second derivation out there would be a second answer.
 async function downloadMedia(item, platform, index = 1, resolveOptions = {}) {
   // Resolve API-based video lookups to a concrete URL before downloading.
   if (item.needsVideoLookup) {
-    const resolvedItem = await resolveItem(item, resolveOptions);
-    if (!resolvedItem) {
+    const resolved = await resolveItem(item, resolveOptions);
+    if (!resolved.item) {
       console.warn('SocialSnag: video API lookup returned no URL');
-      return null;
+      return { error: resolved.error };
     }
-    item = resolvedItem;
+    item = resolved.item;
   }
 
   const validation = validateDownloadUrl(item.url);
@@ -2304,23 +2321,23 @@ export async function orchestrateSubmittedDownload(rawUrl, options = {}) {
     for (const [position, item] of items.entries()) {
       let downloadItem = item;
       if (item.needsVideoLookup) {
-        const resolvedItem = await runSubmittedWithDeadline(
+        const resolved = await runSubmittedWithDeadline(
           (signal) => resolveItem(item, { fetchImpl: submittedFetch, signal, preference }),
           operationTimeoutMs,
           { abort: true },
         );
-        if (resolvedItem === SUBMITTED_OPERATION_TIMEOUT) {
+        if (resolved === SUBMITTED_OPERATION_TIMEOUT) {
           hadDownloadFailure = true;
           hadResolutionTimeout = true;
           await markDownloadStartFailed(batchId);
           continue;
         }
-        if (!resolvedItem) {
+        if (!resolved.item) {
           hadDownloadFailure = true;
-          await markDownloadStartFailed(batchId);
+          await markDownloadStartFailed(batchId, resolved.error);
           continue;
         }
-        downloadItem = resolvedItem;
+        downloadItem = resolved.item;
       }
 
       let saved = null;

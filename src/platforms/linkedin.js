@@ -7,6 +7,7 @@ import {
   isContentSized,
   isAllowedDomain,
   isHttps,
+  listenForResolve,
   withItemMeta,
 } from './common.js';
 
@@ -183,42 +184,9 @@ function linkedinPostIdForTarget(target) {
 }
 
 function initContentScript() {
-  let _lastTarget = null;
-
-  // Track the right-click target so a resolve message can act on it.
-  document.addEventListener('contextmenu', (e) => {
-    _lastTarget = e.target;
-  }, true);
-
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    // Lets the background skip a tab that already has a working copy of this script.
-    if (message.action === 'ping') {
-      sendResponse({ ready: true });
-      return;
-    }
-    if (message.action === 'resolve') {
-      const target = _lastTarget;
-      Promise.resolve()
-        .then(() => (message.type === 'single'
-          ? resolveSingle(message.srcUrl, target)
-          : resolveAll(target)))
-        .then((urls) => {
-          const response = { urls: urls || [], platform: 'linkedin' };
-          // No contextmenu event reached this script (for example, it was
-          // injected after the click), so it had no element to walk up from. An empty answer here
-          // would read as "this post has no media". Say what actually happened
-          // so the caller can ask for a second right-click. A single image can
-          // still resolve from srcUrl alone, so only an empty result is flagged.
-          if (!target && response.urls.length === 0) response.reason = 'no-target';
-          sendResponse(response);
-        })
-        .catch((err) => {
-          console.error('SocialSnag linkedin error:', err);
-          sendResponse({ urls: [], platform: 'linkedin' });
-        });
-      return true;
-    }
-  });
+  listenForResolve('linkedin', (message, target) => (message.type === 'single'
+    ? resolveSingle(message.srcUrl, target)
+    : resolveAll(target)));
 }
 
 if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome.runtime?.id) {

@@ -345,6 +345,57 @@ export async function getCapturedMedia() {
   });
 }
 
+// --- Content script wiring (shared across platforms) ---
+
+// Why a right-click found nothing, as a `reason` that classifyFailure can word.
+function missReason(target) {
+  // No contextmenu event reached this script, for example because it was injected
+  // after the click, so it had no element to search from.
+  if (!target) return 'no-target';
+  if (document.querySelector('input[type="password"], a[href^="/login"], a[href^="/accounts/login"]')) {
+    return 'login-required';
+  }
+  const media = findNearestMedia(target);
+  if (media?.tagName === 'VIDEO' && media.src?.startsWith('blob:')) return 'video-stream';
+  return 'no-media';
+}
+
+// Remember the right-clicked element and answer the background's messages.
+// `resolve(message, target)` returns the items, or `{ items, ...extra }` when the
+// platform has more to send back.
+export function listenForResolve(platform, resolve) {
+  let lastTarget = null;
+  document.addEventListener('contextmenu', (e) => {
+    lastTarget = e.target;
+  }, true);
+
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    // Lets the background skip a tab that already has a working copy of this script.
+    if (message.action === 'ping') {
+      sendResponse({ ready: true });
+      return;
+    }
+    if (message.action !== 'resolve' && message.action !== 'resolvePage') return;
+    const target = lastTarget;
+
+    Promise.resolve()
+      .then(() => resolve(message, target))
+      .then((result) => {
+        const { items, ...extra } = Array.isArray(result) ? { items: result } : result || {};
+        const response = { urls: items || [], platform, ...extra };
+        if (message.action === 'resolve' && response.urls.length === 0) {
+          response.reason = missReason(target);
+        }
+        sendResponse(response);
+      })
+      .catch((err) => {
+        console.error(`SocialSnag ${platform} error:`, err);
+        sendResponse({ urls: [], platform, reason: 'unreadable' });
+      });
+    return true;
+  });
+}
+
 // --- Failure classification (shared across platforms) ---
 //
 // One decision from one input: given a failed resolve or download, return both
@@ -466,7 +517,9 @@ export async function fetchWithRetry(fetchImpl, url, options = {}) {
 // `outcome` is a discriminated union so a DOM-based platform with no HTTP status
 // can't pass a bogus number and inherit an HTTP message it never earned:
 //   { kind: 'http', status }    an HTTP status read from a response
-//   { kind: 'reason', reason }  a non-HTTP failure: 'login-required' | 'no-media'
+//   { kind: 'reason', reason }  a non-HTTP failure: 'login-required' | 'no-target'
+//                               | 'video-stream' | 'unreadable' | 'not-shared'
+//                               | 'network' | 'no-media'
 //   { kind: 'download', reason } a Chrome downloads.InterruptReason
 // `phase` splits a resolver failure (page -> media URL) from a download failure
 // (media URL -> file): a 401/403 means "log in" at the resolver but "the signed
@@ -490,6 +543,23 @@ export function classifyFailure({ platform, phase = 'resolve', outcome } = {}) {
   if (outcome && outcome.kind === 'reason') {
     if (outcome.reason === 'login-required') {
       return terminal(`Log in to ${label} to download this.`);
+    }
+    if (outcome.reason === 'no-target') {
+      return terminal('SocialSnag could not see what you right-clicked. Right-click the post again.');
+    }
+    if (outcome.reason === 'video-stream') {
+      return terminal(platform === 'bluesky'
+        ? 'SocialSnag can only save photos from Bluesky.'
+        : 'SocialSnag could not get this video. Open the post on its own page and try again.');
+    }
+    if (outcome.reason === 'unreadable') {
+      return terminal('SocialSnag could not read this page. Refresh it and try again.');
+    }
+    if (outcome.reason === 'not-shared') {
+      return terminal(`${label} did not share this video. The post may be private or deleted.`);
+    }
+    if (outcome.reason === 'network') {
+      return transient(`Network problem reaching ${label}. Try again.`);
     }
     // 'no-media' and any unrecognized reason: nothing on the element to grab.
     return terminal('No photo or video found here. Right-click directly on one and try again.');

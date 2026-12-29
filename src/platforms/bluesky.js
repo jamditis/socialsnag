@@ -4,6 +4,7 @@ import {
   findNearestMedia,
   findPostContainer,
   hostMatches,
+  listenForResolve,
   withItemMeta,
 } from './common.js';
 
@@ -258,31 +259,7 @@ export async function resolveContentMessage(
 }
 
 function initContentScript() {
-  let _lastTarget = null;
-
-  // Track right-click target
-  document.addEventListener('contextmenu', (e) => {
-    _lastTarget = e.target;
-  }, true);
-
-  // Listen for resolve requests from background
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.action === 'resolve' || message.action === 'resolvePage') {
-      const target = _lastTarget;
-      const pathname = window.location.pathname;
-
-      Promise.resolve()
-        .then(() => resolveContentMessage(message, target, document, pathname))
-        .then((urls) => {
-          sendResponse({ urls: urls || [], platform: 'bluesky' });
-        })
-        .catch((err) => {
-          console.error('SocialSnag bluesky error:', err);
-          sendResponse({ urls: [], platform: 'bluesky' });
-        });
-      return true;
-    }
-  });
+  listenForResolve('bluesky', (message, target) => resolveContentMessage(message, target));
 }
 
 if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome.runtime?.id) {
