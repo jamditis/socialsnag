@@ -15,7 +15,7 @@
 - On an Instagram highlight, SocialSnag no longer guesses which item you mean when it cannot tell.
 
 ### Known problem
-- X refuses the request that SocialSnag uses to find a video, so X video downloads can fail. Photos on X do not use that request (#109).
+- X refuses the request that SocialSnag uses to find a video, so X video downloads can fail. Photos on X still download (#109).
 
 ## 1.3.0 — 2026-08-28
 

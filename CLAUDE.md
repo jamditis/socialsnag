@@ -177,11 +177,15 @@ This works without advanced mode (webRequest) enabled.
 
 ## Current status
 
-### Implemented, not yet released (v1.3.0)
+### Done (v1.4.0)
+- Download quality setting for Instagram media and X videos
+- Photo links download as served, one retry for a temporary failure, and a reason in every failure message (see CHANGELOG.md)
+- Released on GitHub only. The Chrome Web Store has v1.3.0 until someone uploads the new version.
+- Known problem: X refuses the video lookup (#109)
 
-- The GitHub Pages landing page includes a prominent direct post-link form that delegates downloads to the locally installed extension while preserving the right-click workflow.
-- The GitHub Pages deployment and Chrome Web Store extension update are separate release gates. Both must be live before the pasted-link workflow is available to users. Publishing either one does not publish the other.
-- Release order is Chrome Web Store first, then GitHub Pages. Do not merge the Pages form to `master` until v1.3.0 is live in the store, so the public form never advertises a workflow that the published extension cannot receive.
+### Done (v1.3.0)
+- The GitHub Pages landing page has a direct post-link form that hands downloads to the installed extension. Right-click use is unchanged.
+- The Pages deployment and the Chrome Web Store update are separate releases. Publishing one does not publish the other. A form change that needs a new extension version waits until that version is live in the store.
 
 ### Done (v1.2.1)
 - Instagram feed and profile-grid carousels enumerate every slide. The content script recovers the post's shortcode from the DOM permalink (clicked-target ancestor link first, then the enclosing article, then the container) and hands it to the background, which resolves the whole post through the media API. Fixes feed/grid "download all" capping at the ~2 slides Instagram lazy-renders (#32).
