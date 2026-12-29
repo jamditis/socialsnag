@@ -86,6 +86,7 @@ globalThis.chrome = {
   downloads: {
     download: async () => 1,
     show: () => {},
+    resume: async () => {},
     onChanged: createEventTarget(),
     // Returns no filename by default, which is the real pre-assignment state rather
     // than a convenient one. Tests that need lifecycle state or the final filename

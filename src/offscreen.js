@@ -1,6 +1,7 @@
 // SocialSnag offscreen document: builds zip blobs and writes the clipboard.
 // The MV3 service worker cannot do either directly.
 import { downloadZip } from 'client-zip';
+import { fetchWithRetry } from './platforms/common.js';
 
 // Copy text to the clipboard from the offscreen document. The async Clipboard
 // API (navigator.clipboard.writeText) rejects here because an offscreen document
@@ -54,7 +55,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             // credentials: 'include' sends site cookies so authenticated-only
             // media (e.g. Instagram stories) fetches like a normal browser
             // request; the extension has host permission for these CDN origins.
-            const resp = await fetch(f.url, { credentials: 'include' });
+            const resp = await fetchWithRetry(fetch, f.url, { credentials: 'include' });
             if (resp.ok) inputs.push({ name: f.name, input: resp });
           } catch (e) { /* fall through: a short inputs list fails the zip below */ }
         }

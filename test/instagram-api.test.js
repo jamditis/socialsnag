@@ -339,7 +339,7 @@ describe('mapIgStatusToMessage', () => {
   it('maps known statuses', () => {
     expect(mapIgStatusToMessage(401)).toMatch(/log in/i);
     expect(mapIgStatusToMessage(403)).toMatch(/log in/i);
-    expect(mapIgStatusToMessage(429)).toMatch(/rate/i);
+    expect(mapIgStatusToMessage(429)).toMatch(/too many requests/i);
     expect(mapIgStatusToMessage(404)).toMatch(/expired|not found/i);
   });
   it('falls back for unknown statuses', () => {

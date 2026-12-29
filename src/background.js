@@ -6,6 +6,7 @@ import {
   renderTemplate,
   withItemMeta,
   classifyFailure,
+  fetchWithRetry,
   platformLabel,
 } from './platforms/common.js';
 import {
@@ -822,7 +823,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     }
 
     if (!response || !response.urls || response.urls.length === 0) {
-      let msg = 'Could not find downloadable media on this element.';
+      let msg = classifyFailure({ platform, outcome: { kind: 'reason', reason: 'no-media' } }).message;
       if (platform === 'instagram' && igError) msg = igError;
       else if (response?.reason === 'no-target') {
         msg = 'SocialSnag could not see what you right-clicked. Right-click the post again.';
@@ -1054,7 +1055,8 @@ async function resolveTwitterVideo(
   const cached = getResolved('twitter_video', cacheId);
   if (cached) return cached;
   try {
-    const resp = await fetchImpl(
+    const resp = await fetchWithRetry(
+      fetchImpl,
       `https://cdn.syndication.twimg.com/tweet-result?id=${tweetId}&token=0`,
       { signal },
     );
@@ -1148,7 +1150,8 @@ export async function resolveInstagramPost(
     const mediaId = shortcodeToMediaId(shortcode);
     if (!mediaId) return { error: null };
 
-    const resp = await fetchImpl(
+    const resp = await fetchWithRetry(
+      fetchImpl,
       `https://i.instagram.com/api/v1/media/${mediaId}/info/`,
       {
         headers: {
@@ -1194,7 +1197,8 @@ async function fetchInstagramUserId(
   { fetchImpl = globalThis.fetch, signal } = {},
 ) {
   try {
-    const resp = await fetchImpl(
+    const resp = await fetchWithRetry(
+      fetchImpl,
       `https://www.instagram.com/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`,
       { headers: { 'x-ig-app-id': IG_APP_ID }, credentials: 'include', signal },
     );
@@ -1237,7 +1241,8 @@ async function resolveReelsMedia(
   } = {},
 ) {
   try {
-    const resp = await fetchImpl(
+    const resp = await fetchWithRetry(
+      fetchImpl,
       `https://i.instagram.com/api/v1/feed/reels_media/?reel_ids=${reelId}`,
       { headers: { 'x-ig-app-id': IG_APP_ID }, credentials: 'include', signal },
     );
@@ -1496,11 +1501,12 @@ function notifyDownloadBatch(batch) {
       : `Downloaded ${batch.successLabel} from ${label}.`;
     showNotification(message);
   } else if (batch.completed === 0) {
-    showNotification(batch.failureMessage || `SocialSnag: download failed for ${label}.`);
+    showNotification(batch.failureMessage || `The ${label} download failed. Refresh the page and try again.`);
   } else {
     const completedLabel = batch.completed === 1 ? 'download' : 'downloads';
     showNotification(
-      `${batch.completed} ${completedLabel} completed; ${batch.failed} failed from ${label}.`,
+      [`${batch.completed} ${completedLabel} completed; ${batch.failed} failed from ${label}.`,
+        batch.failureMessage].filter(Boolean).join(' '),
     );
   }
 }
@@ -1564,6 +1570,10 @@ async function pendingDownload(downloadId) {
   return pending[String(downloadId)] || null;
 }
 
+function classifyInterruption(platform, reason) {
+  return classifyFailure({ platform, phase: 'download', outcome: { kind: 'download', reason } });
+}
+
 async function performTerminalSettlement(downloadId, outcome, interruptReason) {
   const key = String(downloadId);
   const historyDownloadId = Number.isFinite(Number(downloadId)) ? Number(downloadId) : downloadId;
@@ -1571,11 +1581,7 @@ async function performTerminalSettlement(downloadId, outcome, interruptReason) {
   if (!tracked) return null;
 
   const failure = outcome === 'failed' && interruptReason
-    ? classifyFailure({
-      platform: tracked.platform,
-      phase: 'download',
-      outcome: { kind: 'download', reason: interruptReason },
-    })
+    ? classifyInterruption(tracked.platform, interruptReason)
     : null;
 
   let finalOutcome = outcome;
@@ -1619,6 +1625,39 @@ async function settleTerminalDownload(downloadId, outcome, interruptReason = nul
   }
 }
 
+// Chrome keeps a failed transfer resumable after most temporary faults, a server
+// error included, and then does nothing more with it. Resume it once, then report
+// the reason: a download that only waits for a manual resume tells the user nothing.
+//
+// The lifecycle queue makes this safe against two reports of one interruption. The
+// second one reads the state again and finds the transfer running.
+async function resumeOrFail(downloadId, interruptReason) {
+  const key = String(downloadId);
+  let reason = interruptReason;
+  let running;
+  try {
+    running = await queueTerminalLifecycle(async () => {
+      const current = await findDownload(downloadId);
+      if (current?.state !== 'interrupted') return true;
+      reason = current.error || reason;
+      const tracked = await pendingDownload(downloadId);
+      if (!tracked) return true;
+      if (!current.canResume || tracked.resumed
+          || classifyInterruption(tracked.platform, reason).retry !== 'transient') return false;
+      await updatePendingDownloads((pending) => {
+        if (pending[key]) pending[key].resumed = true;
+      });
+      await chrome.downloads.resume(downloadId);
+      // Chrome can accept the call and leave a transfer interrupted, with no event.
+      return (await findDownload(downloadId))?.state !== 'interrupted';
+    });
+  } catch (error) {
+    console.warn('SocialSnag: could not resume a download:', error);
+    running = false;
+  }
+  return running ? 'pending' : settleTerminalDownload(downloadId, 'failed', reason);
+}
+
 export async function trackTerminalDownload({ batchId, downloadId, item, platform }) {
   // Never persist the media URL. The filename is the actual basename Chrome
   // selected, and the remaining fields are the same bounded history metadata.
@@ -1646,8 +1685,8 @@ export async function trackTerminalDownload({ batchId, downloadId, item, platfor
   const current = await findDownload(downloadId);
   if (current?.state === 'complete') {
     return settleTerminalDownload(downloadId, 'complete');
-  } else if (current?.state === 'interrupted' && !current.canResume) {
-    return settleTerminalDownload(downloadId, 'failed', current.error);
+  } else if (current?.state === 'interrupted') {
+    return resumeOrFail(downloadId, current.error);
   }
   return 'pending';
 }
@@ -1670,6 +1709,8 @@ export async function reconcilePendingDownloads() {
       await settleTerminalDownload(downloadId, 'complete');
     } else if (isTerminalDownload(current)) {
       await settleTerminalDownload(downloadId, 'failed', current?.error);
+    } else if (current?.state === 'interrupted') {
+      await resumeOrFail(Number(downloadId), current.error);
     }
   }
   const settledBatches = await updatePendingDownloads((_pending, batches) => {
@@ -1779,11 +1820,15 @@ chrome.downloads.onChanged.addListener(async (delta) => {
   // cannot be found at all, its record is gone and no resume is possible. Query
   // failures stay distinct from a missing record so transient errors keep the blob.
   const item = await findDownload(delta.id);
+  // A resume can finish before this lookup; the event for that state settles it.
+  if (item?.state === 'complete') return;
   if (isTerminalDownload(item)) {
     await Promise.all([
       revokePendingBlob(delta.id),
       settleTerminalDownload(delta.id, 'failed', item?.error || delta.error?.current),
     ]);
+  } else if (item?.state === 'interrupted') {
+    await resumeOrFail(delta.id, item.error || delta.error?.current);
   }
 });
 

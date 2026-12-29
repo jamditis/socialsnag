@@ -422,7 +422,7 @@ function classifyDownloadInterruption(label, reason) {
     return terminal('Not enough space to save this download.');
   }
   if (reason === 'FILE_NAME_TOO_LONG') {
-    return terminal('The download name is too long. Shorten the filename template and try again.');
+    return terminal('The file name is too long. Shorten the filename template in SocialSnag settings, then try again.');
   }
   if (reason === 'FILE_TOO_LARGE') {
     return terminal('This file is too large for Chrome to save.');
@@ -443,9 +443,22 @@ function classifyDownloadInterruption(label, reason) {
     return terminal('Chrome closed before this download finished. Try again.');
   }
   if (INVALID_REMOTE_INTERRUPTS.has(reason)) {
-    return terminal(`${label} did not return a downloadable file. Refresh the page and try again.`);
+    return terminal(`${label} could not send this file. It may be deleted. Refresh the page and try again.`);
   }
-  return terminal(`${label} download failed. Try refreshing the page.`);
+  return terminal(`The ${label} download failed. Refresh the page and try again.`);
+}
+
+// Fetch, and try once more after a transport fault or a transient status. The
+// second result stands, whatever it is. An aborted request is never repeated.
+export async function fetchWithRetry(fetchImpl, url, options = {}) {
+  try {
+    const resp = await fetchImpl(url, options);
+    const { retry } = classifyFailure({ outcome: { kind: 'http', status: resp.status } });
+    if (retry !== 'transient') return resp;
+  } catch (error) {
+    if (options.signal?.aborted) throw error;
+  }
+  return fetchImpl(url, options);
 }
 
 // Classify a failed download step into a user-facing message plus a retry verdict.
@@ -460,9 +473,11 @@ function classifyDownloadInterruption(label, reason) {
 // link expired, refresh" once we already hold a URL and the fetch is rejected.
 //
 // Returns { message, retry } where retry is 'transient' (server/transport fault,
-// safe to retry) or 'terminal' (the user's problem, or unrecoverable — surface now).
+// safe to retry once at once) or 'terminal' (the user's problem, or unrecoverable:
+// surface now).
 //
-// For HTTP outcomes, only a 5xx and a 429 are transient. Instagram's resolvers
+// For HTTP outcomes, only a 5xx is transient. A 429 is terminal because an
+// immediate second request adds to the traffic that caused it. Instagram's resolvers
 // reuse status 0 as an "HTTP 200 but parsed to no items" sentinel (an aged-out
 // story or empty post — see background.js), which is NOT a transport failure:
 // it must fall through to the terminal generic message, never a "network, try
@@ -477,7 +492,7 @@ export function classifyFailure({ platform, phase = 'resolve', outcome } = {}) {
       return terminal(`Log in to ${label} to download this.`);
     }
     // 'no-media' and any unrecognized reason: nothing on the element to grab.
-    return terminal('Could not find downloadable media on this element.');
+    return terminal('No photo or video found here. Right-click directly on one and try again.');
   }
 
   if (outcome && outcome.kind === 'download') {
@@ -491,7 +506,7 @@ export function classifyFailure({ platform, phase = 'resolve', outcome } = {}) {
     return transient(`Network problem reaching ${label}. Try again.`);
   }
   if (status === 429) {
-    return transient(`${label} is rate-limiting downloads. Try again in a minute.`);
+    return terminal(`${label} is getting too many requests. Wait a minute, then try again.`);
   }
   if (status === 401 || status === 403) {
     return phase === 'download'
@@ -499,8 +514,8 @@ export function classifyFailure({ platform, phase = 'resolve', outcome } = {}) {
       : terminal(`Log in to ${label} to download this.`);
   }
   if (status === 404) {
-    return terminal(`This ${label} media has expired or was not found.`);
+    return terminal(`This ${label} post is gone. It may have expired or been deleted.`);
   }
   // Some other status, or none: we got a response but can't use it.
-  return terminal(`${label} did not return this media. Try refreshing the page.`);
+  return terminal(`${label} did not send a photo or video. Refresh the page and try again.`);
 }
