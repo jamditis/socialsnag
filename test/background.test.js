@@ -2902,7 +2902,7 @@ describe('submitted URL external bridge', () => {
     const packageJson = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
     const packageLock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
 
-    expect(manifest.version).toBe('1.3.0');
+    expect(manifest.version).toBe('1.4.0');
     expect(packageJson.version).toBe(manifest.version);
     expect(packageLock.version).toBe(manifest.version);
     expect(packageLock.packages[''].version).toBe(manifest.version);

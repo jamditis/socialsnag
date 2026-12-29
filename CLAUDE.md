@@ -7,7 +7,7 @@
 SocialSnag is a Chrome extension (Manifest V3) that downloads full-resolution images and videos from social media through a right-click context menu or a direct post-link form on its GitHub Pages site.
 
 **Repo:** https://github.com/jamditis/socialsnag (public)
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Author:** Joe Amditis
 
 ## Architecture
