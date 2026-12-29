@@ -22,7 +22,7 @@ import {
   finishDownloadBatchRegistration,
   reconcilePendingDownloads,
   clearDownloadHistory,
-  resolveItemUrl,
+  resolveItem,
   resolveViaApi,
   selectTwitterVideoVariant,
   parseSubmittedPageUrl,
@@ -679,11 +679,12 @@ describe('context menu click — Instagram total failure', () => {
   });
 });
 
-describe('resolveItemUrl', () => {
+describe('resolveItem', () => {
   afterEach(() => resetFetch());
 
   it('passes through an item that already has a url', async () => {
-    expect(await resolveItemUrl({ url: 'https://cdn.example/a.jpg' })).toBe('https://cdn.example/a.jpg');
+    expect(await resolveItem({ url: 'https://cdn.example/a.jpg' }))
+      .toEqual({ item: { url: 'https://cdn.example/a.jpg' } });
   });
 
   it('resolves a Twitter lookup placeholder via the syndication API', async () => {
@@ -695,12 +696,34 @@ describe('resolveItemUrl', () => {
       ] } }] } };
     });
     // A copy or download of this placeholder must resolve to the real MP4, not undefined.
-    const url = await resolveItemUrl({ needsVideoLookup: true, tweetId: '123', type: 'video' });
-    expect(url).toBe('https://video.twimg.com/hi.mp4');
+    const { item } = await resolveItem({ needsVideoLookup: true, tweetId: '123', type: 'video' });
+    expect(item.url).toBe('https://video.twimg.com/hi.mp4');
   });
 
-  it('returns null for a placeholder with no id to resolve', async () => {
-    expect(await resolveItemUrl({ needsVideoLookup: true })).toBeNull();
+  it('gives no reason for a placeholder with no id to resolve', async () => {
+    expect(await resolveItem({ needsVideoLookup: true })).toEqual({ error: null });
+  });
+
+  // The lookup sends no account, so a refusal must not ask the user to log in.
+  it.each([
+    [{ status: 403, json: {} }, /did not share this video/i],
+    [{ status: 404, json: {} }, /did not share this video/i],
+    [{ status: 200, json: { __typename: 'TweetTombstone' } }, /did not share this video/i],
+    [{ status: 429, json: {} }, /too many requests/i],
+    [{ status: 503, json: {} }, /network problem/i],
+  ])('names the reason when the Twitter lookup answers %j', async (response, message) => {
+    installFetch(() => response);
+    const { item, error } = await resolveItem({ needsVideoLookup: true, tweetId: '124' });
+    expect(item).toBeUndefined();
+    expect(error).toMatch(message);
+  });
+
+  it.each([
+    [{ tweetId: '125' }, 'Network problem reaching Twitter/X. Try again.'],
+    [{ shortcode: 'CxOffline' }, 'Network problem reaching Instagram. Try again.'],
+  ])('reports a network fault for %j', async (id, message) => {
+    installFetch(() => { throw new TypeError('Failed to fetch'); });
+    expect(await resolveItem({ needsVideoLookup: true, ...id })).toEqual({ error: message });
   });
 
   it('resolves an Instagram URL without mutating the lookup placeholder', async () => {
@@ -722,9 +745,9 @@ describe('resolveItemUrl', () => {
       meta: { postId: 'CxClicked' },
     };
 
-    const url = await resolveItemUrl(item);
+    const resolved = await resolveItem(item);
 
-    expect(url).toBe('https://cdn.cdninstagram.com/reel.mp4');
+    expect(resolved.item.url).toBe('https://cdn.cdninstagram.com/reel.mp4');
     expect(item.meta).toEqual({ postId: 'CxClicked' });
   });
 });
@@ -924,7 +947,7 @@ describe('copy media URL', () => {
     // No clipboard message, no resolution attempt, and a permission-specific note.
     expect(sent).toEqual([]);
     expect(tabsAsked).toBe(false);
-    expect(notes.some((n) => /permission/i.test(n.message))).toBe(true);
+    expect(notes.some((n) => /choose Allow/.test(n.message))).toBe(true);
   });
 
   it('shows a not-found notification and does not copy when nothing resolves', async () => {

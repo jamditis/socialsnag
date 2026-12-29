@@ -549,6 +549,13 @@ describe('classifyFailure', () => {
       .toBe('Log in to Bluesky to download this.');
     expect(msg({ platform: 'bluesky', outcome: { kind: 'reason', reason: 'no-media' } }))
       .toMatch(/no photo or video found/i);
+    expect(msg({ platform: 'twitter', outcome: { kind: 'reason', reason: 'unreadable' } }))
+      .toBe('SocialSnag could not read this page. Refresh it and try again.');
+    // Bluesky only serves video as a stream, so another page cannot help there.
+    expect(msg({ platform: 'bluesky', outcome: { kind: 'reason', reason: 'video-stream' } }))
+      .toBe('SocialSnag can only save photos from Bluesky.');
+    expect(msg({ platform: 'facebook', outcome: { kind: 'reason', reason: 'video-stream' } }))
+      .toMatch(/open the post on its own page/i);
   });
 
   it.each([

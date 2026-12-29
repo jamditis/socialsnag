@@ -5,6 +5,7 @@ import {
   findPostContainer,
   getCapturedMedia,
   hostMatches,
+  listenForResolve,
   withItemMeta,
   withoutPathSize,
 } from './common.js';
@@ -558,35 +559,11 @@ async function resolveAll(target, pathname, preference = 'largest') {
 }
 
 function initContentScript() {
-  let _lastTarget = null;
-
-  // Track right-click target
-  document.addEventListener('contextmenu', (e) => {
-    _lastTarget = e.target;
-  }, true);
-
-  // Listen for resolve requests from background
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.action === 'resolve') {
-      const target = _lastTarget;
-      const pathname = window.location.pathname;
-
-      Promise.resolve()
-        .then(() => (message.type === 'single'
-          ? {
-              items: resolveSingle(message.srcUrl, target, pathname, message.preference),
-              shortcode: null,
-            }
-          : resolveAll(target, pathname, message.preference)))
-        .then((result) => {
-          sendResponse({ urls: result.items || [], platform: 'instagram', shortcode: result.shortcode || null });
-        })
-        .catch((err) => {
-          console.error('SocialSnag instagram error:', err);
-          sendResponse({ urls: [], platform: 'instagram' });
-        });
-      return true;
-    }
+  listenForResolve('instagram', (message, target) => {
+    const { pathname } = window.location;
+    return message.type === 'single'
+      ? resolveSingle(message.srcUrl, target, pathname, message.preference)
+      : resolveAll(target, pathname, message.preference);
   });
 }
 

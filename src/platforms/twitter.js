@@ -5,6 +5,7 @@ import {
   findPostContainer,
   getCapturedMedia,
   hostMatches,
+  listenForResolve,
   withItemMeta,
 } from './common.js';
 import { selectByQuality } from './instagram-api.js';
@@ -448,30 +449,7 @@ async function resolveVideo(target, { allowCaptured = true, preference = 'larges
 }
 
 function initContentScript() {
-  let _lastTarget = null;
-
-  // Track right-click target
-  document.addEventListener('contextmenu', (e) => {
-    _lastTarget = e.target;
-  }, true);
-
-  // Listen for resolve requests from background
-  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message.action === 'resolve' || message.action === 'resolvePage') {
-      const target = _lastTarget;
-
-      Promise.resolve()
-        .then(() => resolveContentMessage(message, target, document))
-        .then((urls) => {
-          sendResponse({ urls: urls || [], platform: 'twitter' });
-        })
-        .catch((err) => {
-          console.error('SocialSnag twitter error:', err);
-          sendResponse({ urls: [], platform: 'twitter' });
-        });
-      return true;
-    }
-  });
+  listenForResolve('twitter', (message, target) => resolveContentMessage(message, target));
 }
 
 if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome.runtime?.id) {

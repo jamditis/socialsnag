@@ -17,7 +17,7 @@ ESM modules in `src/`, bundled by esbuild to `dist/`. Chrome loads from `dist/`.
 ```
 src/
   background.js          - service worker for context menus, external landing-page requests, downloads, URL validation, download history, Instagram API resolution, zip and copy-URL routing, and optional webRequest
-  platforms/common.js    — shared exports: ALLOWED_DOMAINS, isAllowedDomain, isHttps, sanitizeFilename, findPostContainer, findNearestMedia, getCapturedMedia, isContentSized
+  platforms/common.js    — shared exports: ALLOWED_DOMAINS, isAllowedDomain, isHttps, sanitizeFilename, findPostContainer, findNearestMedia, getCapturedMedia, isContentSized, listenForResolve (the content script listener that every platform uses), classifyFailure (every error text), fetchWithRetry
   platforms/instagram.js — Instagram DOM resolver (srcset upgrade, JSON extraction, video script extraction, carousel support) — the fallback when the API path fails
   platforms/instagram-api.js — Instagram private web API (pure module): shortcodeToMediaId, parsePostMedia (single + carousel), extractStoryRef, parseStoryTray, mapIgStatusToMessage
   platforms/twitter.js   — Twitter/X resolver (name=orig rewrite, profile pic upgrade, video via webRequest captures)
@@ -52,7 +52,7 @@ npm run publish:cws            # upload the built zip and publish (needs CWS_* e
 1. User right-clicks on supported site
 2. Background receives `contextMenus.onClicked`, calls `chrome.tabs.sendMessage({ action: 'resolve' })`
 3. Content script's resolver finds media URLs in the DOM (or extracts from page scripts for blob: videos)
-4. Content script responds with `{ urls: [...], platform: '...' }`
+4. Content script responds with `{ urls: [...], platform: '...' }`, plus a `reason` when it found nothing
 5. Background validates each URL (HTTPS, domain allowlist, dot-boundary check), sanitizes filename, downloads
 6. Background records download to `chrome.storage.local` history
 
