@@ -537,16 +537,30 @@ async function reconcileOptionalContentScripts() {
 // Per tab and best effort. A tab can close, navigate away, or be a page the
 // extension may not script between the query and the injection, and one such
 // tab must not stop the rest or fail the registration that already succeeded.
+//
+// Unregistering on revoke does not remove a copy that already runs in a page, so
+// a tab that answers the ping keeps its copy and gets no second one (issue #98).
+// A copy that an extension update disconnected cannot answer, so it is replaced.
+async function hasLiveResolver(tabId) {
+  try {
+    return (await chrome.tabs.sendMessage(tabId, { action: 'ping' }))?.ready === true;
+  } catch {
+    return false;
+  }
+}
+
 async function injectIntoOpenTabs(scripts) {
   for (const script of scripts) {
     const tabs = await chrome.tabs.query({ url: script.matches });
-    await Promise.all(tabs.map((tab) => chrome.scripting.executeScript({
-      target: { tabId: tab.id },
-      files: script.js,
-    }).catch((err) => {
-      console.warn(`SocialSnag: could not add ${script.id} to open tab ${tab.id}: ${err.message}. `
-        + 'Reloading that tab adds it.');
-    })));
+    await Promise.all(tabs.map(async (tab) => {
+      if (await hasLiveResolver(tab.id)) return;
+      try {
+        await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: script.js });
+      } catch (err) {
+        console.warn(`SocialSnag: could not add ${script.id} to open tab ${tab.id}: ${err.message}. `
+          + 'Reloading that tab adds it.');
+      }
+    }));
   }
 }
 

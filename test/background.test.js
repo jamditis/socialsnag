@@ -1696,6 +1696,22 @@ describe('optional content script registration', () => {
       expect(executeScript).not.toHaveBeenCalled();
     });
 
+    it('adds no second copy to a tab that kept its resolver through a revoke', async () => {
+      // Tab 11 still runs its copy. Tab 12 has none, or one that an extension
+      // update disconnected; Chrome rejects the message in both cases.
+      const sendMessage = vi.spyOn(globalThis.chrome.tabs, 'sendMessage')
+        .mockImplementation(async (tabId) => {
+          if (tabId === 11) return { ready: true };
+          throw new Error('Could not establish connection. Receiving end does not exist.');
+        });
+      try {
+        await withGrant(LINKEDIN_ORIGINS, () => fire('onAdded'));
+        expect(executeScript.mock.calls.map(([arg]) => arg.target.tabId)).toEqual([12]);
+      } finally {
+        sendMessage.mockRestore();
+      }
+    });
+
     it('keeps going past a tab it cannot script', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {

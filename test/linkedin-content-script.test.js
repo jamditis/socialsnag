@@ -34,6 +34,10 @@ const bareElement = {
 // Order matters: the first two cases run before any contextmenu event, which is
 // the state a resolver injected after the click is in (issue #64).
 describe('linkedin resolve message', () => {
+  it('answers a ping, so the background can tell that it is running', async () => {
+    expect(await send({ action: 'ping' })).toEqual({ ready: true });
+  });
+
   it('says it had no clicked element instead of returning a bare empty list', async () => {
     const response = await send({ type: 'all', srcUrl: '' });
     expect(response).toEqual({ urls: [], platform: 'linkedin', reason: 'no-target' });
