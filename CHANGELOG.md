@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.4.0 — 2026-12-29
+
+### New
+- A **Download quality** setting saves the largest file or limits Instagram media and X videos to a chosen width.
+
+### Fixed
+- Instagram and Facebook photos download from the exact link the site served. SocialSnag removed the size from some links before, and the site then refused them (#70, #72).
+- "Download all" on Instagram no longer saves one photo twice when the page shows it in two sizes (#72).
+- LinkedIn images keep the signed link that LinkedIn needs.
+- The first right-click in a LinkedIn tab works after you turn LinkedIn on, without a page reload. Turning LinkedIn off and on again leaves one copy of the script in the tab (#98).
+- A download that stops on a temporary network or server problem is tried once more (#20).
+- When a right-click finds nothing or a download fails, the message says why, on every platform (#20).
+- On an Instagram highlight, SocialSnag no longer guesses which item you mean when it cannot tell.
+
+### Known problem
+- X refuses the request that SocialSnag uses to find a video, so X video downloads can fail. Photos on X still download (#109).
+
+## 1.3.0 — 2026-08-28
+
+### New
+- Direct post-link downloads for Instagram, X/Twitter, Facebook and Bluesky through the landing page.
+- LinkedIn downloads as an opt-in platform, and Instagram highlight downloads.
+- Custom filename templates with batch numbering.
+
+### Fixed
+- Better duplicate filtering, quoted-post attribution, download tracking and failure reports.
+
 ## 1.2.1 — 2026-07-07
 
 ### Fixed
