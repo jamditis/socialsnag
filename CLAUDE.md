@@ -21,7 +21,7 @@ src/
   platforms/instagram.js — Instagram DOM resolver (srcset upgrade, JSON extraction, video script extraction, carousel support) — the fallback when the API path fails
   platforms/instagram-api.js — Instagram private web API (pure module): shortcodeToMediaId, parsePostMedia (single + carousel), extractStoryRef, parseStoryTray, mapIgStatusToMessage
   platforms/twitter.js   — Twitter/X resolver (name=orig rewrite, profile pic upgrade, video via webRequest captures)
-  platforms/facebook.js  — Facebook resolver (fbcdn upgrade, video extraction from scripts)
+  platforms/facebook.js  — Facebook resolver (sharpest served fbcdn photo, video extraction from scripts)
   platforms/bluesky.js   — Bluesky resolver (feed_fullsize upgrade, avatar upgrade, direct video URLs)
   platforms/linkedin.js  — LinkedIn resolver (media.licdn.com host gate, chrome-rendition filter, activity-id extraction); optional platform, off until the user grants site access in options
   platforms/tiktok.js    — TikTok ESM resolver and parser — not bundled pending download transport proof

@@ -7,15 +7,14 @@ import {
   hostMatches,
   isContentSized,
   withItemMeta,
+  withoutPathSize,
 } from './common.js';
 
 // --- Pure functions (exported for testing) ---
 
-export function upgradeUrl(url) {
-  if (!hostMatches(url, 'fbcdn.net')) return null;
-  // Try removing size constraints from path
-  let upgraded = url.replace(/\/[sp]\d+x\d+\//, '/');
-  return upgraded;
+// Keep the path and query as served: the CDN rejects an edited signed URL.
+export function validateImageUrl(url) {
+  return hostMatches(url, 'fbcdn.net') ? url : null;
 }
 
 export function extractPhotoId(url) {
@@ -26,21 +25,20 @@ export function extractPhotoId(url) {
   return match ? match[1] : null;
 }
 
-// Dedupe identity for an already-upgraded fbcdn URL. The photo id is fbcdn's own
+// Dedupe identity for an fbcdn URL. The photo id is fbcdn's own
 // asset number, so it is the stable attribute two renders of one photo share even
 // when their size segment and their oh=/oe= signature params differ. Key on it when
-// the URL carries one, and fall back to the normalized URL when it does not, so an
+// the URL carries one, and fall back to the URL without its path size when it does not, so an
 // id-less URL still dedupes against an exact repeat. Keys are namespaced so an id
 // can never collide with a URL that happens to equal it.
-function photoDedupeKey(upgradedUrl) {
-  const id = extractPhotoId(upgradedUrl);
-  return id ? `id:${id}` : `url:${upgradedUrl}`;
+function photoDedupeKey(url) {
+  const id = extractPhotoId(url);
+  return id ? `id:${id}` : `url:${withoutPathSize(url)}`;
 }
 
 // Pixel area an fbcdn URL encodes, used to pick the sharpest render of one photo.
 // Size lives either in a /sWxH/ or /pWxH/ path segment or in an stp query token such
-// as dst-jpg_s320x320 / _p2048x2048. Score the raw src, since upgradeUrl strips the
-// path size before this sees it. A URL with no size token is the unconstrained
+// as dst-jpg_s320x320 / _p2048x2048. A URL with no size token is the unconstrained
 // original, so it outranks every sized variant.
 function variantArea(url) {
   if (!url) return 0;
@@ -170,22 +168,18 @@ export function extractSubmittedVideoUrl(scriptTexts, videoIds) {
  * Turn a post's <img> elements into download items, in document order.
  *
  * Deduping is the point, and it keys on the stable fbcdn photo id, not on the URL.
- * upgradeUrl strips the size segment, so the grid thumbnail `/s320x320/123_n.jpg`
- * and the full view `/p720x720/123_n.jpg` already collapse to one URL. But Facebook
- * also re-renders one slide with fresh `oh=`/`oe=` signature params, which the size
- * strip leaves in place, so a URL key would count those two as separate photos. photoDedupeKey
+ * Facebook renders one slide at several sizes and with fresh `oh=`/`oe=` signature
+ * params, so a URL key would count those renders as separate photos. photoDedupeKey
  * uses extractPhotoId (fbcdn's own asset number), so every render of one slide
  * collapses to a single item regardless of size or signature; a URL with no id
- * falls back to the normalized URL. Without this the `_${index}` suffix hides the
+ * falls back to the URL without its path size. Without this the `_${index}` suffix hides the
  * repeats: one photo saved twice reads as a two-photo album.
  *
  * The first variant seen holds its position, which keeps document order intact.
  * Document order is what makes album ordering stable, since querySelectorAll returns
- * it and it matches how the slides read on the page. But size can also live in the stp
- * query token, which upgradeUrl does not strip, so a grid thumbnail
- * (?stp=..._s320x320_...) and the opened full view (?stp=..._p2048x2048_...) keep
- * distinct URLs under one id. First-seen alone would hand back the thumbnail, so a
- * sharper later render replaces the URL at the position its first sighting won.
+ * it and it matches how the slides read on the page. A grid thumbnail and the opened
+ * full view are different URLs under one id, and only an observed URL downloads.
+ * First-seen alone would hand back the thumbnail, so a sharper later render replaces the URL at the position its first sighting won.
  *
  * @param {Array<{src: string, width?: number, naturalWidth?: number}>} images
  * @param {number} startIndex first filename suffix to use
@@ -200,7 +194,7 @@ export function buildImageItems(images, startIndex = 1, postId = null) {
   let index = startIndex;
 
   for (const img of images) {
-    const url = upgradeUrl(img.src);
+    const url = validateImageUrl(img.src);
     if (!url) continue;
     if (!isContentSized(img)) continue;
     const key = photoDedupeKey(url);
@@ -231,15 +225,14 @@ export function buildImageItems(images, startIndex = 1, postId = null) {
  * Turn webRequest-captured CDN URLs into download items, used when the DOM walk
  * found nothing.
  *
- * Runs the same upgradeUrl normalization as the DOM path, and for both of its
- * reasons. The browser requests whichever size it renders, so a photo shown as a
+ * Keeps the sharpest observed URL, as the DOM path does. The browser requests whichever size it renders, so a photo shown as a
  * thumbnail and then full size is captured twice, and keying on the raw URL would
  * treat those as two photos while handing back the thumbnail to download.
  *
  * Identity is the stable fbcdn photo id via photoDedupeKey, the same key the DOM
  * path uses, so two captures of one photo collapse whether they differ in size or in
  * their `oh=` / `oe=` signature parameters. A capture whose URL carries no id falls
- * back to its normalized URL, so an id-less repeat still collapses while two distinct
+ * back to its URL without the path size, so an id-less repeat still collapses while two distinct
  * id-less photos stay separate.
  *
  * Capture order is network arrival order, not page order, so this cannot recover
@@ -271,8 +264,8 @@ export function buildCapturedItems(captured, limit = 5) {
 
   for (const c of captured) {
     if (!c?.url || c.type !== 'image') continue;
-    // upgradeUrl carries the host check, so a lookalike host returns null here.
-    const url = upgradeUrl(c.url);
+    // validateImageUrl carries the host check, so a lookalike host returns null here.
+    const url = validateImageUrl(c.url);
     if (!url) continue;
     const key = photoDedupeKey(url);
     const area = variantArea(c.url);
@@ -318,7 +311,7 @@ function resolveSingle(
   { allowDocumentScripts = true, postId: suppliedPostId = null } = {},
 ) {
   const postId = suppliedPostId || facebookPostIdFromTarget(target);
-  const url = upgradeUrl(srcUrl);
+  const url = validateImageUrl(srcUrl);
   if (url) {
     const id = extractPhotoId(srcUrl);
     return [withItemMeta(
@@ -330,11 +323,11 @@ function resolveSingle(
   // If click landed on overlay, find nearest media
   const nearest = findNearestMedia(target);
   if (nearest?.tagName === 'IMG') {
-    const upgraded = upgradeUrl(nearest.src);
-    if (upgraded) {
+    const validated = validateImageUrl(nearest.src);
+    if (validated) {
       const id = extractPhotoId(nearest.src);
       return [withItemMeta(
-        { url: upgraded, type: 'image', filename: id ? `photo_${id}` : null },
+        { url: validated, type: 'image', filename: id ? `photo_${id}` : null },
         isFacebookProfileImage(nearest) || isFacebookProfileImage(target)
           ? null
           : { postId },

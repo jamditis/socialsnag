@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  upgradeUrl,
+  validateImageUrl,
   extractPhotoId,
   extractVideoUrlFromScripts,
   extractSubmittedVideoUrl,
@@ -13,38 +13,32 @@ import {
 const CDN = 'https://scontent.xx.fbcdn.net/v/t1';
 const img = (src, width = 500) => ({ src, width });
 
-describe('upgradeUrl', () => {
-  it('removes /s720x720/ size constraint', () => {
-    const url = 'https://scontent.xx.fbcdn.net/v/t1/s720x720/photo.jpg';
-    const result = upgradeUrl(url);
-    expect(result).not.toContain('/s720x720/');
-  });
-
-  it('removes /p480x480/ size constraint', () => {
-    const url = 'https://scontent.xx.fbcdn.net/v/t1/p480x480/photo.jpg';
-    const result = upgradeUrl(url);
-    expect(result).not.toContain('/p480x480/');
+describe('validateImageUrl', () => {
+  // The CDN answers 403 "URL signature mismatch" when the path or `stp` changes.
+  it.each(['/s720x720', '/p480x480', ''])('keeps a signed URL as served (path size "%s")', (size) => {
+    const url = `${CDN}${size}/photo.jpg?stp=dst-jpg_s320x320_tt6&oh=AAA&oe=111`;
+    expect(validateImageUrl(url)).toBe(url);
   });
 
   it('returns null for non-fbcdn URL', () => {
-    expect(upgradeUrl('https://example.com/image.jpg')).toBeNull();
+    expect(validateImageUrl('https://example.com/image.jpg')).toBeNull();
   });
 
   it('returns null when fbcdn.net appears only in the query, not the host', () => {
-    expect(upgradeUrl('https://evil.com/?u=https://scontent.fbcdn.net/photo.jpg')).toBeNull();
+    expect(validateImageUrl('https://evil.com/?u=https://scontent.fbcdn.net/photo.jpg')).toBeNull();
   });
 
   it('returns null for a dot-boundary lookalike host', () => {
-    expect(upgradeUrl('https://evilfbcdn.net/photo.jpg')).toBeNull();
+    expect(validateImageUrl('https://evilfbcdn.net/photo.jpg')).toBeNull();
   });
 
   it('returns null for null input', () => {
-    expect(upgradeUrl(null)).toBeNull();
+    expect(validateImageUrl(null)).toBeNull();
   });
 
   it('passes through URLs without size constraint', () => {
     const url = 'https://scontent.xx.fbcdn.net/v/t1/photo.jpg';
-    expect(upgradeUrl(url)).toBe(url);
+    expect(validateImageUrl(url)).toBe(url);
   });
 });
 
@@ -148,13 +142,13 @@ describe('extractSubmittedVideoUrl', () => {
 describe('buildImageItems', () => {
   it('collapses size variants of one photo into a single item', () => {
     // What Facebook renders for one album slide: a grid thumbnail and the full view.
-    // upgradeUrl strips the size segment, so both name the same file.
+    // Both carry one photo id, and the sharper observed render downloads.
     const { items } = buildImageItems([
       img(`${CDN}/s320x320/123456789012_n.jpg`, 320),
       img(`${CDN}/p720x720/123456789012_n.jpg`, 720),
     ]);
     expect(items).toHaveLength(1);
-    expect(items[0].url).toBe(`${CDN}/123456789012_n.jpg`);
+    expect(items[0].url).toBe(`${CDN}/p720x720/123456789012_n.jpg`);
   });
 
   it('keeps distinct photos and numbers them in document order', () => {
@@ -196,8 +190,8 @@ describe('buildImageItems', () => {
       img(`${CDN}/s320x320/111111111111_n.jpg`),
     ]);
     expect(items.map((i) => i.url)).toEqual([
-      `${CDN}/222222222222_n.jpg`,
-      `${CDN}/111111111111_n.jpg`,
+      `${CDN}/s320x320/222222222222_n.jpg`,
+      `${CDN}/s320x320/111111111111_n.jpg`,
     ]);
   });
 
@@ -212,8 +206,8 @@ describe('buildImageItems', () => {
       img(`${CDN}/p720x720/111111111111_n.jpg`),
     ]);
     expect(items.map((i) => i.url)).toEqual([
-      `${CDN}/111111111111_n.jpg`,
-      `${CDN}/222222222222_n.jpg`,
+      `${CDN}/p720x720/111111111111_n.jpg`,
+      `${CDN}/s320x320/222222222222_n.jpg`,
     ]);
   });
 
@@ -222,7 +216,7 @@ describe('buildImageItems', () => {
       img(`${CDN}/s320x320/111111111111_n.jpg`, 16),
       img(`${CDN}/s320x320/222222222222_n.jpg`, 500),
     ]);
-    expect(items.map((i) => i.url)).toEqual([`${CDN}/222222222222_n.jpg`]);
+    expect(items.map((i) => i.url)).toEqual([`${CDN}/s320x320/222222222222_n.jpg`]);
   });
 
   it('keeps an image that has not laid out yet', () => {
@@ -248,22 +242,22 @@ describe('buildImageItems', () => {
 
   it('collapses signature-param variants of one photo by its stable id', () => {
     // Facebook re-renders one slide with fresh oh=/oe= tokens at the same size.
-    // upgradeUrl leaves the query alone, so a URL key would count these two as
-    // separate photos; the id does not. Same resolution, so first-seen wins the tie.
+    // A URL key would count these two as separate photos; the id does not. Same
+    // resolution, so first-seen wins the tie.
     const { items } = buildImageItems([
       img(`${CDN}/s320x320/123456789012_n.jpg?oh=AAA&oe=111`, 320),
       img(`${CDN}/s320x320/123456789012_n.jpg?oh=BBB&oe=222`, 320),
     ]);
     expect(items).toHaveLength(1);
-    expect(items[0].url).toBe(`${CDN}/123456789012_n.jpg?oh=AAA&oe=111`);
+    expect(items[0].url).toBe(`${CDN}/s320x320/123456789012_n.jpg?oh=AAA&oe=111`);
     expect(items[0].filename).toBe('photo_123456789012_1');
   });
 
   it('keeps the full-size variant when a photo repeats larger in the stp query', () => {
     // Facebook encodes size in the stp query token for an opened photo: the grid
     // thumbnail ?stp=..._s320x320_... then the full render ?stp=..._p2048x2048_...
-    // upgradeUrl strips only path sizes, so these keep distinct query strings under one
-    // id, and first-seen would hand back the thumbnail. The sharper render must win.
+    // These are two URLs under one id, and first-seen would hand back the thumbnail.
+    // The sharper render must win.
     const { items } = buildImageItems([
       img(`${CDN}/123456789012_n.jpg?stp=dst-jpg_s320x320_tt6`, 320),
       img(`${CDN}/123456789012_n.jpg?stp=dst-jpg_p2048x2048_tt6`, 2048),
@@ -288,15 +282,15 @@ describe('buildImageItems', () => {
     expect(index).toBe(3);
   });
 
-  it('keeps two id-less photos separate by their normalized URL', () => {
+  it('keeps two id-less photos separate by their URL', () => {
     // With no id to key on, distinct URLs must not collapse into one.
     const { items } = buildImageItems([
       img(`${CDN}/s320x320/left_n.jpg`),
       img(`${CDN}/s320x320/right_n.jpg`),
     ]);
     expect(items.map((i) => i.url)).toEqual([
-      `${CDN}/left_n.jpg`,
-      `${CDN}/right_n.jpg`,
+      `${CDN}/s320x320/left_n.jpg`,
+      `${CDN}/s320x320/right_n.jpg`,
     ]);
   });
 });
@@ -354,7 +348,7 @@ describe('buildCapturedItems', () => {
   });
 
   it('rejects a lookalike host rather than matching the string anywhere', () => {
-    // Same host check upgradeUrl already applies. The capture path used a bare
+    // Same host check validateImageUrl already applies. The capture path used a bare
     // substring match, so these two reached the download list.
     const captured = [
       cap('https://evilfbcdn.net/photo.jpg'),
@@ -384,7 +378,7 @@ describe('buildCapturedItems', () => {
       cap(`${CDN}/s320x320/123456789012_n.jpg`),
       cap(`${CDN}/p720x720/123456789012_n.jpg`),
     ], 5);
-    expect(items.map((i) => i.url)).toEqual([`${CDN}/123456789012_n.jpg`]);
+    expect(items.map((i) => i.url)).toEqual([`${CDN}/p720x720/123456789012_n.jpg`]);
   });
 
   it('numbers from one, since it only runs when the DOM walk found nothing', () => {
@@ -394,14 +388,14 @@ describe('buildCapturedItems', () => {
   });
 
   it('collapses signature-param variants by id and downloads the latest', () => {
-    // Two captures of one photo with fresh oh=/oe= tokens. The size strip leaves the
-    // query, so only the photo id collapses them; the latest sighting is what counts.
+    // Two captures of one photo with fresh oh=/oe= tokens. Only the
+    // photo id collapses them; the latest sighting is what counts.
     const { items } = buildCapturedItems([
       cap(`${CDN}/s320x320/123456789012_n.jpg?oh=AAA&oe=111`),
       cap(`${CDN}/p720x720/123456789012_n.jpg?oh=BBB&oe=222`),
     ], 5);
     expect(items).toHaveLength(1);
-    expect(items[0].url).toBe(`${CDN}/123456789012_n.jpg?oh=BBB&oe=222`);
+    expect(items[0].url).toBe(`${CDN}/p720x720/123456789012_n.jpg?oh=BBB&oe=222`);
   });
 
   it('keeps the sharpest captured query variant while refreshing its recency', () => {
@@ -472,7 +466,7 @@ describe('resolveContentMessage', () => {
     }, target, {});
 
     expect(items).toEqual([{
-      url: `${CDN}/123456789012_n.jpg`,
+      url: `${CDN}/s720x720/123456789012_n.jpg`,
       type: 'image',
       filename: 'photo_123456789012',
     }]);
@@ -540,7 +534,7 @@ describe('resolveContentMessage', () => {
       }, target, {});
 
       expect(items).toEqual([{
-        url: `${CDN}/123456789012_n.jpg`,
+        url: `${CDN}/s720x720/123456789012_n.jpg`,
         type: 'image',
         filename: 'photo_123456789012',
         meta: { postId: '9876543210' },
@@ -571,7 +565,7 @@ describe('resolveContentMessage', () => {
     }, target, {});
 
     expect(items).toEqual([{
-      url: `${CDN}/123456789012_n.jpg`,
+      url: `${CDN}/s720x720/123456789012_n.jpg`,
       type: 'image',
       filename: 'photo_123456789012',
       meta: { postId: '9876543210' },
@@ -602,7 +596,7 @@ describe('resolvePage', () => {
     const items = await resolvePage(root, pageUrl);
 
     expect(items).toHaveLength(1);
-    expect(items[0].url).toBe(`${CDN}/123456789012_n.jpg`);
+    expect(items[0].url).toBe(`${CDN}/s720x720/123456789012_n.jpg`);
     expect(items[0].meta).toEqual({ postId: '1234567890' });
   });
 
@@ -617,7 +611,7 @@ describe('resolvePage', () => {
     }, null, root);
 
     expect(items).toHaveLength(1);
-    expect(items[0].url).toBe(`${CDN}/123456789012_n.jpg`);
+    expect(items[0].url).toBe(`${CDN}/s720x720/123456789012_n.jpg`);
   });
 
   it('resolves a direct photo-viewer image without a right-click target', async () => {
@@ -639,7 +633,7 @@ describe('resolvePage', () => {
     const items = await resolvePage(root, pageUrl);
 
     expect(items).toEqual([{
-      url: `${CDN}/123456789012_n.jpg`,
+      url: `${CDN}/p720x720/123456789012_n.jpg`,
       type: 'image',
       filename: 'photo_123456789012',
       meta: { postId: '123456789012' },

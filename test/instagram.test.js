@@ -29,11 +29,21 @@ describe('upgradeImageUrl', () => {
     expect(upgradeImageUrl('https://evilcdninstagram.com/p.jpg', null)).toBeNull();
   });
 
-  it('removes /s640x640/ size constraint', () => {
-    const url = 'https://scontent.cdninstagram.com/v/t51/s640x640/photo.jpg';
-    const result = upgradeImageUrl(url, null);
-    expect(result).toBe('https://scontent.cdninstagram.com/v/t51/photo.jpg');
-    expect(result).not.toContain('s640x640');
+  // The CDN answers 403 "URL signature mismatch" when the path or `stp` changes, so
+  // both branches have to return a URL the page served.
+  it.each([
+    ['no srcset', {}],
+    ['an empty srcset', { srcset: '' }],
+    ['no element', null],
+  ])('keeps a signed URL as served with %s', (_name, imgElement) => {
+    const url = 'https://scontent.cdninstagram.com/v/t51/s640x640/photo.jpg?stp=dst-jpg_e35_tt6&oh=AAA&oe=111';
+    expect(upgradeImageUrl(url, imgElement)).toBe(url);
+  });
+
+  it('keeps the signed srcset winner as served', () => {
+    const large = 'https://cdn.cdninstagram.com/s1080x1080/photo.jpg?oh=BBB&oe=111';
+    const srcset = `https://cdn.cdninstagram.com/s320x320/photo.jpg?oh=AAA&oe=111 320w, ${large} 1080w`;
+    expect(upgradeImageUrl('https://cdn.cdninstagram.com/photo.jpg', { srcset })).toBe(large);
   });
 
   it('picks highest width from srcset', () => {
@@ -53,19 +63,6 @@ describe('upgradeImageUrl', () => {
 
     expect(upgradeImageUrl(url, imgElement, { maxWidth: 720 }))
       .toBe('https://cdn.cdninstagram.com/med.jpg');
-  });
-
-  it('falls back to URL upgrade when srcset is empty', () => {
-    const url = 'https://scontent.cdninstagram.com/v/t51/s480x480/photo.jpg';
-    const imgElement = { srcset: '' };
-    const result = upgradeImageUrl(url, imgElement);
-    expect(result).not.toContain('s480x480');
-  });
-
-  it('falls back to URL upgrade when imgElement has no srcset', () => {
-    const url = 'https://scontent.cdninstagram.com/v/t51/s150x150/photo.jpg';
-    const result = upgradeImageUrl(url, null);
-    expect(result).not.toContain('s150x150');
   });
 });
 
@@ -254,7 +251,7 @@ describe('resolveSingle', () => {
     profileLink.parentElement = article;
 
     expect(resolveSingle(target.src, target, '/alice/')).toEqual([{
-      url: `${CDN}/AVATAR_n.jpg`,
+      url: `${CDN}/s150x150/AVATAR_n.jpg`,
       type: 'image',
       filename: null,
     }]);
@@ -333,7 +330,7 @@ describe('resolveSingle', () => {
     };
 
     expect(resolveSingle(target.src, target, '/alice/')).toEqual([{
-      url: `${CDN}/GRID_n.jpg`,
+      url: `${CDN}/s640x640/GRID_n.jpg`,
       type: 'image',
       filename: null,
       meta: { postId: 'CxGrid42' },
@@ -354,7 +351,7 @@ describe('resolveSingle', () => {
     };
 
     expect(resolveSingle(target.src, target, '/p/CxPage/')).toEqual([{
-      url: `${CDN}/RELATED_n.jpg`,
+      url: `${CDN}/s640x640/RELATED_n.jpg`,
       type: 'image',
       filename: 'post_CxPage',
       meta: { postId: 'CxClicked' },
@@ -421,7 +418,7 @@ describe('buildImageItems', () => {
     ], 'CxYz1');
 
     expect(items).toEqual([{
-      url: `${CDN}/AAA_n.jpg`,
+      url: `${CDN}/s640x640/AAA_n.jpg`,
       type: 'image',
       filename: 'post_CxYz1_1',
       meta: { postId: 'CxYz1' },
@@ -439,19 +436,20 @@ describe('buildImageItems', () => {
     expect(items[0].url).toBe(`${CDN}/s1080x1080/AAA_n.jpg`);
   });
 
-  // The seam in that collapse, pinned so a later reader does not mistake it for a
-  // dedupe bug. The srcset branch returns its winner untouched and the fallback
-  // strips the size segment, so one photo rendered both ways upgrades to two URLs.
-  it('does NOT collapse a srcset img against a bare img for the same photo', () => {
-    const { items } = buildImageItems([
-      { src: `${CDN}/s640x640/AAA_n.jpg`, srcset: `${CDN}/s1080x1080/AAA_n.jpg 1080w` },
-      { src: `${CDN}/s640x640/AAA_n.jpg` },
-    ], 'CxYz1');
+  // Instagram renders one slide both with and without a srcset in some layouts (#70).
+  it.each([
+    ['largest', '1080x1080'],
+    [{ maxWidth: 720 }, '640x640'],
+  ])('collapses a srcset img against a bare img for the same photo at %j', (preference, size) => {
+    for (const name of ['AAA_n.jpg', '12345_12345678901234567_67890_n.jpg']) {
+      const at = (s) => `${CDN}/s${s}/${name}`;
+      const { items } = buildImageItems([
+        { src: at('640x640'), srcset: `${at('320x320')} 320w, ${at('1080x1080')} 1080w` },
+        { src: at('640x640') },
+      ], 'CxYz1', 1, preference);
 
-    expect(items.map((i) => i.url)).toEqual([
-      `${CDN}/s1080x1080/AAA_n.jpg`,
-      `${CDN}/AAA_n.jpg`,
-    ]);
+      expect(items.map((i) => i.url)).toEqual([at(size)]);
+    }
   });
 
   it('keeps distinct photos, in document order, numbered from 1', () => {
@@ -463,9 +461,9 @@ describe('buildImageItems', () => {
     ], 'CxYz1');
 
     expect(items.map((i) => i.url)).toEqual([
-      `${CDN}/AAA_n.jpg`,
-      `${CDN}/BBB_n.jpg`,
-      `${CDN}/CCC_n.jpg`,
+      `${CDN}/s640x640/AAA_n.jpg`,
+      `${CDN}/s640x640/BBB_n.jpg`,
+      `${CDN}/s640x640/CCC_n.jpg`,
     ]);
     expect(items.map((i) => i.filename)).toEqual([
       'post_CxYz1_1', 'post_CxYz1_2', 'post_CxYz1_3',
@@ -627,7 +625,7 @@ describe('mergeCapturedImages', () => {
     expect(index).toBe(2);
   });
 
-  it('appends a genuinely different photo, upgraded rather than raw', () => {
+  it('appends a genuinely different photo at the URL Chrome captured', () => {
     const { items, index } = mergeCapturedImages(
       [domItem],
       [{ url: `${CDN}/s150x150/BBB_n.jpg`, type: 'image' }],
@@ -637,7 +635,7 @@ describe('mergeCapturedImages', () => {
 
     expect(items).toHaveLength(2);
     expect(items[1]).toEqual({
-      url: `${CDN}/BBB_n.jpg`,
+      url: `${CDN}/s150x150/BBB_n.jpg`,
       type: 'image',
       filename: 'post_CxYz1_2',
     });
@@ -650,10 +648,10 @@ describe('mergeCapturedImages', () => {
       { url: `${CDN}/s640x640/BBB_n.jpg`, type: 'image' },
     ], 'CxYz1');
 
-    expect(items.map((i) => i.url)).toEqual([`${CDN}/BBB_n.jpg`]);
+    expect(items.map((i) => i.url)).toEqual([`${CDN}/s640x640/BBB_n.jpg`]);
   });
 
-  // The host check rides on upgradeImageUrl, which is stricter than the substring test
+  // The host check is stricter than the substring test
   // it replaced: `evilcdninstagram.com` contains `cdninstagram.com`.
   it('drops a lookalike host, a foreign host, and a captured video', () => {
     const { items } = mergeCapturedImages([], [
@@ -678,7 +676,7 @@ describe('mergeCapturedImages', () => {
 
     const { items } = mergeCapturedImages([], captured, 'CxYz1', 1, 2);
 
-    expect(items.map((i) => i.url)).toEqual([`${CDN}/BBB_n.jpg`, `${CDN}/CCC_n.jpg`]);
+    expect(items.map((i) => i.url)).toEqual([`${CDN}/s640x640/BBB_n.jpg`, `${CDN}/s640x640/CCC_n.jpg`]);
   });
 
   // The cap keeps the tail, so where a repeat sits decides whether it survives the cap.
@@ -705,8 +703,8 @@ describe('mergeCapturedImages', () => {
     expect(mergeCapturedImages([], captured, 'CxYz1', 1, 10).dropped).toBe(0);
   });
 
-  // The srcset branch returns its winner untouched (#70), so a DOM item can carry a size
-  // segment that the same photo's capture does not. Comparing the two raw appends it twice.
+  // A DOM item and a capture of one photo can carry different path sizes. Comparing the
+  // two raw appends it twice.
   it('does not re-add a photo whose DOM item kept a srcset size segment', () => {
     const fromSrcset = { url: `${CDN}/s1080x1080/AAA_n.jpg`, type: 'image', filename: 'post_CxYz1_1' };
     const captured = [{ url: `${CDN}/s640x640/AAA_n.jpg`, type: 'image' }];

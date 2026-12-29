@@ -6,11 +6,13 @@ import {
   getCapturedMedia,
   hostMatches,
   withItemMeta,
+  withoutPathSize,
 } from './common.js';
 import { selectByQuality } from './instagram-api.js';
 
 // --- Pure functions (exported for testing) ---
 
+// The best URL the page offered for this image, exactly as the page served it.
 export function upgradeImageUrl(url, imgElement, preference = 'largest') {
   if (!hostMatches(url, 'cdninstagram.com')) return null;
 
@@ -25,24 +27,22 @@ export function upgradeImageUrl(url, imgElement, preference = 'largest') {
     if (selected) return selected;
   }
 
-  // Remove size constraints from URL path
-  return url.replace(/\/s\d+x\d+\//, '/');
+  return url;
 }
 
 // Known Instagram photo filenames keep their path across grid and carousel renders.
 // Only the identity drops their query; the selected download URL keeps it. Unknown
-// filenames retain the caller's URL key so their existing behavior stays intact.
+// filenames keep their query in the key, because nothing shows that it is only a size.
 function imageDedupeKey(url) {
-  const upgraded = upgradeImageUrl(url, null);
-  if (!upgraded) return null;
-  const parsed = new URL(upgraded);
+  if (!hostMatches(url, 'cdninstagram.com')) return null;
+  const parsed = new URL(withoutPathSize(url));
   const knownPhoto = /\/\d+_\d{10,}_\d+_n\.[a-z0-9]+$/i.test(parsed.pathname);
-  return knownPhoto ? `photo:${parsed.origin}${parsed.pathname}` : `url:${url}`;
+  return knownPhoto ? `photo:${parsed.origin}${parsed.pathname}` : `url:${parsed.href}`;
 }
 
 function capturedImageWidth(url) {
   const parsed = new URL(url);
-  const pathWidth = parsed.pathname.match(/\/s(\d+)x\d+\//)?.[1];
+  const pathWidth = parsed.pathname.match(/\/[sp](\d+)x\d+\//)?.[1];
   const queryWidth = parsed.searchParams.get('stp')?.match(/(?:^|_)[sp](\d+)x\d+(?:_|$)/)?.[1];
   return Number(pathWidth || queryWidth) || Infinity;
 }
@@ -125,9 +125,8 @@ export function buildImageItems(images, shortcode, startIndex = 1, preference = 
  * then keep the most recently requested distinct photos within the capture cap.
  * A repeat moves to the end without discarding its larger captured rendition.
  *
- * The historical largest setting still strips a path size from its chosen URL.
- * Capped settings keep the raw captured URL. Query tokens stay intact in both
- * cases; URL identity must never become the download URL.
+ * Every setting downloads a URL exactly as Chrome captured it. URL identity must
+ * never become the download URL.
  */
 export function mergeCapturedImages(
   items,
@@ -140,7 +139,7 @@ export function mergeCapturedImages(
   const merged = items.map((item) => ({ ...item }));
   const itemIndexByIdentity = new Map();
   for (let i = 0; i < merged.length; i++) {
-    const identity = imageDedupeKey(upgradeImageUrl(merged[i].url, null));
+    const identity = imageDedupeKey(merged[i].url);
     if (identity) itemIndexByIdentity.set(identity, i);
   }
   // A Map keeps insertion order, so deleting before setting moves a repeated capture to
@@ -149,7 +148,7 @@ export function mergeCapturedImages(
 
   for (const c of captured) {
     if (c?.type !== 'image') continue;
-    const identity = imageDedupeKey(upgradeImageUrl(c.url, null));
+    const identity = imageDedupeKey(c.url);
     if (!identity) continue;
 
     const width = capturedImageWidth(c.url);
@@ -177,13 +176,8 @@ export function mergeCapturedImages(
 
   let index = startIndex;
   for (const [, variants] of kept) {
-    // The historical "largest" behavior removes the size segment. A capped
-    // preference instead chooses among the renditions Chrome actually captured;
-    // inventing a CDN size that was never observed would make the URL unreliable.
-    const selected = selectCapturedUrl(variants, preference);
-    const url = preference === 'largest' ? upgradeImageUrl(selected, null) : selected;
     merged.push({
-      url,
+      url: selectCapturedUrl(variants, preference),
       type: 'image',
       filename: shortcode ? `post_${shortcode}_${index}` : null,
     });
@@ -278,9 +272,9 @@ export function extractFromPageJson(pathname, preference = 'largest') {
   const domImages = Array.from(document.querySelectorAll('img[src*="cdninstagram.com"]'));
 
   return parsed.map((item) => {
-    const identity = upgradeImageUrl(item.url, null);
+    const identity = upgradeImageUrl(item.url, null) && withoutPathSize(item.url);
     const matchingImage = identity && domImages.find(
-      (image) => upgradeImageUrl(image?.src, null) === identity,
+      (image) => image?.src && withoutPathSize(image.src) === identity,
     );
     const url = matchingImage
       ? upgradeImageUrl(item.url, matchingImage, preference)
