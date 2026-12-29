@@ -955,7 +955,7 @@ describe('copy media URL', () => {
 
     // Copy was never attempted: no clipboard message reached the offscreen target.
     expect(sent.some((m) => m && m.action === 'clipboard')).toBe(false);
-    expect(notes).toContain('Could not find downloadable media on this element.');
+    expect(notes).toContain('No photo or video found here. Right-click directly on one and try again.');
   });
 });
 
@@ -1835,21 +1835,74 @@ describe('terminal download state', () => {
       .toBeTruthy();
   });
 
-  it('keeps a resumable interruption pending, then records it after completion', async () => {
+  // Chrome reports a 5xx as SERVER_FAILED with canResume true, and then leaves the
+  // transfer alone. `afterResume` is the state that a resume puts it in.
+  const interruptible = (id, error, afterResume) => {
+    let state = 'interrupted';
+    globalThis.chrome.downloads.search = async () => [{
+      id, state, canResume: state === 'interrupted', error,
+    }];
+    const resume = vi.spyOn(globalThis.chrome.downloads, 'resume')
+      .mockImplementation(async () => { state = afterResume; });
+    return { resume, interrupt: () => { state = 'interrupted'; } };
+  };
+  const interruption = (id) => ({ id, state: { current: 'interrupted' } });
+  afterEach(() => vi.restoreAllMocks());
+
+  it('resumes a temporary failure, then records it after completion', async () => {
     const batchId = await begin();
     await track(batchId, 102);
     await finishDownloadBatchRegistration(batchId);
-    globalThis.chrome.downloads.search = async ({ id }) => [{
-      id, state: 'interrupted', canResume: true,
-    }];
+    const { resume } = interruptible(102, 'SERVER_FAILED', 'in_progress');
 
-    await fireChanged({ id: 102, state: { current: 'interrupted' } });
+    // Chrome can report one interruption through more than one path.
+    await Promise.all([fireChanged(interruption(102)), fireChanged(interruption(102))]);
+    expect(resume.mock.calls).toEqual([[102]]);
+    expect(notifications).toEqual([]);
     expect(globalThis.chrome.storage.local._data().downloadHistory).toBeUndefined();
     expect((await globalThis.chrome.storage.local.get(PENDING_KEY))[PENDING_KEY]['102'])
       .toBeTruthy();
 
     await fireChanged({ id: 102, state: { current: 'complete' } });
     expect(globalThis.chrome.storage.local._data().downloadHistory).toHaveLength(1);
+  });
+
+  it('reports the reason when the resumed download fails again', async () => {
+    const batchId = await begin();
+    await track(batchId, 112);
+    await finishDownloadBatchRegistration(batchId);
+    const { resume, interrupt } = interruptible(112, 'SERVER_FAILED', 'in_progress');
+
+    await fireChanged(interruption(112));
+    interrupt();
+    await fireChanged(interruption(112));
+
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(notifications).toEqual(['Network problem reaching Facebook. Try again.']);
+  });
+
+  it('reports the reason when a resume leaves the download interrupted without an event', async () => {
+    const batchId = await begin();
+    await track(batchId, 113);
+    await finishDownloadBatchRegistration(batchId);
+    const { resume } = interruptible(113, 'SERVER_CONTENT_LENGTH_MISMATCH', 'interrupted');
+
+    await fireChanged(interruption(113));
+
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(notifications).toEqual(['Network problem reaching Facebook. Try again.']);
+  });
+
+  it('reports a full disk at once, even though Chrome could resume it', async () => {
+    const batchId = await begin();
+    await track(batchId, 114);
+    await finishDownloadBatchRegistration(batchId);
+    const { resume } = interruptible(114, 'FILE_NO_SPACE', 'in_progress');
+
+    await reconcilePendingDownloads();
+
+    expect(resume).not.toHaveBeenCalled();
+    expect(notifications).toEqual(['Not enough space to save this download.']);
   });
 
   it.each([
@@ -1868,7 +1921,7 @@ describe('terminal download state', () => {
     await terminate(103);
 
     expect(globalThis.chrome.storage.local._data().downloadHistory).toBeUndefined();
-    expect(notifications).toContain('SocialSnag: download failed for Facebook.');
+    expect(notifications).toContain('The Facebook download failed. Refresh the page and try again.');
   });
 
   it('surfaces Chrome\'s reason when a media download is rejected', async () => {

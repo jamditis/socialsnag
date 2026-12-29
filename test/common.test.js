@@ -15,6 +15,7 @@ import {
   findNearestMedia,
   platformLabel,
   classifyFailure,
+  fetchWithRetry,
 } from '../src/platforms/common.js';
 
 describe('withItemMeta', () => {
@@ -457,12 +458,48 @@ describe('platformLabel', () => {
   });
 });
 
+describe('fetchWithRetry', () => {
+  const responses = (...steps) => {
+    const calls = [];
+    const fetchImpl = async (...args) => {
+      calls.push(args);
+      const step = steps[calls.length - 1];
+      if (step instanceof Error) throw step;
+      return { status: step };
+    };
+    return { calls, fetchImpl };
+  };
+
+  it.each([
+    ['a server error', [503, 200], 200],
+    ['a transport fault', [new TypeError('Failed to fetch'), 200], 200],
+    ['two server errors', [503, 500], 500],
+  ])('asks once more after %s', async (_label, steps, status) => {
+    const { calls, fetchImpl } = responses(...steps);
+    const options = { credentials: 'include' };
+    expect((await fetchWithRetry(fetchImpl, 'u', options)).status).toBe(status);
+    expect(calls).toEqual([['u', options], ['u', options]]);
+  });
+
+  it.each([200, 401, 403, 404, 429])('does not repeat a request that gave %s', async (status) => {
+    const { calls, fetchImpl } = responses(status);
+    expect((await fetchWithRetry(fetchImpl, 'u')).status).toBe(status);
+    expect(calls).toHaveLength(1);
+  });
+
+  it('does not repeat an aborted request', async () => {
+    const { calls, fetchImpl } = responses(new Error('aborted'), 200);
+    await expect(fetchWithRetry(fetchImpl, 'u', { signal: { aborted: true } })).rejects.toThrow('aborted');
+    expect(calls).toHaveLength(1);
+  });
+});
+
 describe('classifyFailure', () => {
   const msg = (args) => classifyFailure(args).message;
 
   it('names the platform in the message', () => {
     expect(msg({ platform: 'twitter', outcome: { kind: 'http', status: 429 } }))
-      .toBe('Twitter/X is rate-limiting downloads. Try again in a minute.');
+      .toBe('Twitter/X is getting too many requests. Wait a minute, then try again.');
   });
 
   // The retry verdict is the point of the classifier: a caller must be able to
@@ -482,18 +519,17 @@ describe('classifyFailure', () => {
   it('treats status 0 as an empty result, not a transient network error', () => {
     const r = classifyFailure({ platform: 'instagram', outcome: { kind: 'http', status: 0 } });
     expect(r.retry).toBe('terminal');
-    expect(r.message).toBe('Instagram did not return this media. Try refreshing the page.');
+    expect(r.message).toBe('Instagram did not send a photo or video. Refresh the page and try again.');
   });
 
-  it('marks rate-limiting transient but a 404 terminal', () => {
+  // An immediate second request adds to the traffic that caused the 429.
+  it('marks rate-limiting and a 404 terminal', () => {
     expect(classifyFailure({ platform: 'instagram', outcome: { kind: 'http', status: 429 } }).retry)
-      .toBe('transient');
+      .toBe('terminal');
     const notFound = classifyFailure({ platform: 'instagram', outcome: { kind: 'http', status: 404 } });
     expect(notFound.retry).toBe('terminal');
-    // Names the platform like every sibling branch does — the original Instagram
-    // mapper said "This Instagram media...", and dropping the label on extraction
-    // would be a silent inconsistency a loose /not found/ regex misses.
-    expect(notFound.message).toBe('This Instagram media has expired or was not found.');
+    // Names the platform like every sibling branch does.
+    expect(notFound.message).toBe('This Instagram post is gone. It may have expired or been deleted.');
   });
 
   // A 401/403 is the one status whose meaning depends on the phase: not-logged-in
@@ -512,7 +548,7 @@ describe('classifyFailure', () => {
     expect(msg({ platform: 'bluesky', outcome: { kind: 'reason', reason: 'login-required' } }))
       .toBe('Log in to Bluesky to download this.');
     expect(msg({ platform: 'bluesky', outcome: { kind: 'reason', reason: 'no-media' } }))
-      .toMatch(/could not find downloadable media/i);
+      .toMatch(/no photo or video found/i);
   });
 
   it.each([
@@ -532,16 +568,16 @@ describe('classifyFailure', () => {
     ['NETWORK_TIMEOUT', 'transient', /network problem/i],
     ['NETWORK_DISCONNECTED', 'transient', /network problem/i],
     ['NETWORK_SERVER_DOWN', 'transient', /network problem/i],
-    ['NETWORK_INVALID_REQUEST', 'terminal', /downloadable file/i],
+    ['NETWORK_INVALID_REQUEST', 'terminal', /could not send this file/i],
     ['SERVER_FAILED', 'transient', /network problem/i],
     ['SERVER_NO_RANGE', 'transient', /network problem/i],
-    ['SERVER_BAD_CONTENT', 'terminal', /downloadable file/i],
+    ['SERVER_BAD_CONTENT', 'terminal', /could not send this file/i],
     ['SERVER_UNAUTHORIZED', 'terminal', /link expired/i],
-    ['SERVER_CERT_PROBLEM', 'terminal', /downloadable file/i],
+    ['SERVER_CERT_PROBLEM', 'terminal', /could not send this file/i],
     ['SERVER_FORBIDDEN', 'terminal', /link expired/i],
     ['SERVER_UNREACHABLE', 'transient', /network problem/i],
     ['SERVER_CONTENT_LENGTH_MISMATCH', 'transient', /network problem/i],
-    ['SERVER_CROSS_ORIGIN_REDIRECT', 'terminal', /downloadable file/i],
+    ['SERVER_CROSS_ORIGIN_REDIRECT', 'terminal', /could not send this file/i],
     ['USER_CANCELED', 'terminal', /canceled/i],
     ['USER_SHUTDOWN', 'terminal', /chrome closed/i],
     ['CRASH', 'transient', /chrome stopped/i],
@@ -560,8 +596,8 @@ describe('classifyFailure', () => {
 
   it('falls back to a usable message for an unknown status or missing outcome', () => {
     expect(msg({ platform: 'instagram', outcome: { kind: 'http', status: 418 } }))
-      .toBe('Instagram did not return this media. Try refreshing the page.');
-    expect(msg({ platform: 'instagram' })).toMatch(/did not return this media/i);
+      .toBe('Instagram did not send a photo or video. Refresh the page and try again.');
+    expect(msg({ platform: 'instagram' })).toMatch(/did not send a photo or video/i);
     expect(msg({})).toMatch(/this site/i);
   });
 });
