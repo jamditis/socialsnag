@@ -29,6 +29,14 @@ export function isAllowedDomain(url) {
   return ALLOWED_DOMAINS.some((d) => hostMatches(url, d));
 }
 
+// Compare-only form of a Meta CDN URL, without a /sWxH/ or /pWxH/ path segment.
+// Never download the result: the signature in the query covers the whole URL, so
+// the CDN answers any edited path or `stp` value with 403 "URL signature mismatch"
+// (checked on Instagram and Facebook photos, December 28, 2026).
+export function withoutPathSize(url) {
+  return url.replace(/\/[sp]\d+x\d+\//, '/');
+}
+
 export function isHttps(url) {
   try {
     return new URL(url).protocol === 'https:';
