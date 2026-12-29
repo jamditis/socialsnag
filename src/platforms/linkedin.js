@@ -191,6 +191,11 @@ function initContentScript() {
   }, true);
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    // Lets the background skip a tab that already has a working copy of this script.
+    if (message.action === 'ping') {
+      sendResponse({ ready: true });
+      return;
+    }
     if (message.action === 'resolve') {
       const target = _lastTarget;
       Promise.resolve()
